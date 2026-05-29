@@ -63,8 +63,8 @@ exports.amqp_queue = function (next, connection) {
       connExchange_.publish(routing_, buffere, { deliveryMode }, (error) => {
         if (error) {
           //There was some error while sending the email to queue.
-          this.logdebug('queueFailure: #{JSON.stringify(error)}')
-          exports.init_rabbitmq_server()
+          this.logdebug(`queueFailure: ${JSON.stringify(error)}`)
+          this.init_rabbitmq_server()
           next()
         } else {
           //Queueing was successful, send ok as reply
@@ -74,7 +74,7 @@ exports.amqp_queue = function (next, connection) {
       })
     } else {
       //Seems like connExchange is not defined, lets create one for next call
-      exports.init_rabbitmq_server()
+      this.init_rabbitmq_server()
       next()
     }
   })
