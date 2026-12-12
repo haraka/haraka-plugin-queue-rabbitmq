@@ -47,35 +47,42 @@ exports.load_rabbitmq_ini = function () {
   )
 }
 
-//Actual magic of publishing message to rabbit when email comes happen here.
-exports.amqp_queue = function (next, connection) {
+// The message stream's async iterator exists in message-stream 2 and 3, so
+// this works on every Haraka release. get_data(cb) was removed in 3.
+async function read_message(message_stream) {
+  const chunks = []
+  for await (const chunk of message_stream) chunks.push(chunk)
+  return Buffer.concat(chunks)
+}
+
+exports.amqp_queue = async function (next, connection) {
   if (!connection?.transaction) return next()
 
-  //Calling the get_data method and when it gets the data on callback, publish the message to queue with routing key.
-  connection.transaction.message_stream.get_data((buffere) => {
-    const exchangeData = exports.exchangeMapping[exchangeName + queueName]
-    this.logdebug(
-      `Sending the data: ${queueName} Routing : ${exchangeData} exchange :${connExchange_}`,
-    )
-    if (connExchange_ && routing_) {
-      //This is publish function of rabbitmq amqp library, currently direct queue is configured and routing is fixed.
-      //Needs to be changed.
-      connExchange_.publish(routing_, buffere, { deliveryMode }, (error) => {
-        if (error) {
-          //There was some error while sending the email to queue.
-          this.logdebug(`queueFailure: ${JSON.stringify(error)}`)
-          this.init_rabbitmq_server()
-          next()
-        } else {
-          //Queueing was successful, send ok as reply
-          this.logdebug('queueSuccess')
-          next(OK, 'Successfully Queued! in rabbitmq')
-        }
-      })
-    } else {
-      //Seems like connExchange is not defined, lets create one for next call
+  let message
+  try {
+    message = await read_message(connection.transaction.message_stream)
+  } catch (err) {
+    this.logerror(`reading the message failed: ${err.message}`)
+    return next()
+  }
+
+  const exchangeData = exports.exchangeMapping[exchangeName + queueName]
+  this.logdebug(
+    `Sending the data: ${queueName} Routing : ${exchangeData} exchange :${connExchange_}`,
+  )
+  if (!connExchange_ || !routing_) {
+    this.init_rabbitmq_server()
+    return next()
+  }
+
+  connExchange_.publish(routing_, message, { deliveryMode }, (error) => {
+    if (error) {
+      this.logdebug(`queueFailure: ${JSON.stringify(error)}`)
       this.init_rabbitmq_server()
       next()
+    } else {
+      this.logdebug('queueSuccess')
+      next(OK, 'Successfully Queued! in rabbitmq')
     }
   })
 }
@@ -169,21 +176,24 @@ let channel
 let queue
 let priority
 
-exports.rabbitmq_queue = function (next, connection) {
+exports.rabbitmq_queue = async function (next, connection) {
   if (!connection?.transaction) return next()
 
-  connection.transaction.message_stream.get_data((str) => {
-    const sendOptions = { deliveryMode }
-    if (priority != null) {
-      sendOptions.priority = priority
-    }
-    if (channel?.sendToQueue(queue, str, sendOptions)) {
-      return next(OK)
-    } else {
-      this.logerror('Failed to queue to rabbitmq')
-      return next()
-    }
-  })
+  let message
+  try {
+    message = await read_message(connection.transaction.message_stream)
+  } catch (err) {
+    this.logerror(`reading the message failed: ${err.message}`)
+    return next()
+  }
+
+  const sendOptions = { deliveryMode }
+  if (priority != null) sendOptions.priority = priority
+
+  if (channel?.sendToQueue(queue, message, sendOptions)) return next(OK)
+
+  this.logerror('Failed to queue to rabbitmq')
+  next()
 }
 
 exports.init_amqp_connection = function () {

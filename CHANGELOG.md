@@ -4,6 +4,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 ### Unreleased
 
+### [1.0.2] - 2026-12-11
+
+- fix: read messages from message-stream 3
+
 ### [1.0.1] - 2026-05-29
 
 - fix: template literal in `queueFailure` log
@@ -15,5 +19,6 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/).
 
 - initial import from haraka/Haraka
 
-[1.0.1]: https://github.com/haraka/haraka-plugin-queue-rabbitmq/releases/tag/v0.1.1
 [1.0.0]: https://github.com/haraka/haraka-plugin-queue-rabbitmq/releases/tag/v1.0.0
+[1.0.1]: https://github.com/haraka/haraka-plugin-queue-rabbitmq/releases/tag/v1.0.1
+[1.0.2]: https://github.com/haraka/haraka-plugin-queue-rabbitmq/releases/tag/v1.0.2
