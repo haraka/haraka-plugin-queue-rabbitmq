@@ -111,10 +111,35 @@ const rmq = require(path.resolve(__dirname, '..'))
 
 // ---- helpers ------------------------------------------------------------
 
-// a connection whose transaction yields `body` to the queue hook
+// a connection whose message stream yields `body` in two chunks, as the
+// async iterator of haraka message-stream 2 and 3 does
 const txnConnection = (body = 'an email') => ({
-  transaction: { message_stream: { get_data: (cb) => cb(body) } },
+  transaction: {
+    message_stream: {
+      async *[Symbol.asyncIterator]() {
+        const half = Math.floor(body.length / 2)
+        yield Buffer.from(body.slice(0, half))
+        yield Buffer.from(body.slice(half))
+      },
+    },
+  },
 })
+
+// a connection whose message stream fails while it is read
+const failingConnection = () => ({
+  transaction: {
+    message_stream: {
+      // eslint-disable-next-line require-yield
+      async *[Symbol.asyncIterator]() {
+        throw new Error('spool read failed')
+      },
+    },
+  },
+})
+
+// runs a queue hook to completion, resolving with next()'s arguments
+const runHook = (plugin, hook, connection) =>
+  new Promise((resolve) => plugin[hook]((...a) => resolve(a), connection))
 
 // build a plugin pinned to a given main.module ('amqp' | 'amqplib')
 const makePlugin = (module = 'amqp') => {
@@ -189,31 +214,44 @@ describe('register (amqp module)', () => {
 })
 
 describe('amqp_queue', () => {
-  it('calls next() with no transaction', () => {
-    let args = 'unset'
-    this.plugin.amqp_queue((...a) => (args = a), {})
-    assert.deepEqual(args, [])
+  it('calls next() with no transaction', async () => {
+    assert.deepEqual(await runHook(this.plugin, 'amqp_queue', {}), [])
   })
 
-  it('publishes and replies OK on success', () => {
+  it('publishes the whole message and replies OK', async () => {
     const plugin = makePlugin('amqp')
     plugin.register()
     amqpMock.connections[0].emit('ready')
-    let action
-    plugin.amqp_queue((a) => (action = a), txnConnection('msg-body'))
+    const [action] = await runHook(
+      plugin,
+      'amqp_queue',
+      txnConnection('msg-body'),
+    )
     assert.equal(action, constants.OK)
-    assert.equal(amqpMock.connections[0].published.buf, 'msg-body')
+    assert.deepEqual(
+      amqpMock.connections[0].published.buf,
+      Buffer.from('msg-body'),
+    )
   })
 
-  it('re-inits and calls bare next() on publish error', () => {
+  it('re-inits and calls bare next() on publish error', async () => {
     const plugin = makePlugin('amqp')
     plugin.register()
     amqpMock.connections[0].emit('ready')
     amqpMock.publishError = new Error('nack')
-    let action = 'unset'
-    plugin.amqp_queue((a) => (action = a), txnConnection())
-    assert.equal(action, undefined)
+    assert.deepEqual(await runHook(plugin, 'amqp_queue', txnConnection()), [])
     assert.equal(amqpMock.connections.length, 2) // re-connected
+  })
+
+  it('calls bare next() when the message cannot be read', async () => {
+    const plugin = makePlugin('amqp')
+    plugin.register()
+    amqpMock.connections[0].emit('ready')
+    assert.deepEqual(
+      await runHook(plugin, 'amqp_queue', failingConnection()),
+      [],
+    )
+    assert.equal(amqpMock.connections[0].published, undefined)
   })
 })
 
@@ -262,27 +300,39 @@ describe('register (amqplib module)', () => {
 })
 
 describe('rabbitmq_queue', () => {
-  it('calls next() with no transaction', () => {
-    let args = 'unset'
-    this.plugin.rabbitmq_queue((...a) => (args = a), {})
-    assert.deepEqual(args, [])
+  it('calls next() with no transaction', async () => {
+    assert.deepEqual(await runHook(this.plugin, 'rabbitmq_queue', {}), [])
   })
 
-  it('replies OK when sendToQueue accepts the message', () => {
+  it('replies OK when sendToQueue accepts the whole message', async () => {
     const plugin = makePlugin('amqplib')
     plugin.register()
-    let action
-    plugin.rabbitmq_queue((a) => (action = a), txnConnection('body'))
+    const [action] = await runHook(
+      plugin,
+      'rabbitmq_queue',
+      txnConnection('body'),
+    )
     assert.equal(action, constants.OK)
-    assert.equal(amqplibMock.lastSend.b, 'body')
+    assert.deepEqual(amqplibMock.lastSend.b, Buffer.from('body'))
   })
 
-  it('calls bare next() when sendToQueue rejects', () => {
+  it('calls bare next() when sendToQueue rejects', async () => {
     const plugin = makePlugin('amqplib')
     plugin.register()
     amqplibMock.sendResult = false
-    let action = 'unset'
-    plugin.rabbitmq_queue((a) => (action = a), txnConnection())
-    assert.equal(action, undefined)
+    assert.deepEqual(
+      await runHook(plugin, 'rabbitmq_queue', txnConnection()),
+      [],
+    )
+  })
+
+  it('calls bare next() when the message cannot be read', async () => {
+    const plugin = makePlugin('amqplib')
+    plugin.register()
+    assert.deepEqual(
+      await runHook(plugin, 'rabbitmq_queue', failingConnection()),
+      [],
+    )
+    assert.equal(amqplibMock.lastSend, null)
   })
 })
